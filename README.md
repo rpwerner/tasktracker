@@ -138,7 +138,7 @@ aws lambda update-function-code \
 
 **One EventBridge Scheduler, not two.** A single 7am trigger invokes `SendReminderHandler`, which handles both tomorrow's and today's reminders in sequence. Two schedulers would split logic that belongs together and double the infrastructure for no gain.
 
-**Email via SNS, not SMS.** UK SNS SMS delivery requires a registered Sender ID — not available on free tier. Email delivers the same value with zero friction. SMS is the natural next step for a production version.
+**Email via SNS.** Email delivers the same value with zero friction. SMS is the natural next step for a production version.
 
 ---
 
