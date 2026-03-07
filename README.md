@@ -53,28 +53,41 @@ Each reminder passes through a one-way state machine: `CREATED → REMINDED → 
 ## Project Structure
 
 ```
-src/main/java/com/tasktracker/
-├── config/
-│   ├── AwsClients.java         # Static DynamoDB + SNS clients (container reuse)
-│   └── Environment.java        # Environment variable bindings
-├── handler/
-│   ├── CreateReminderHandler.java   # POST /reminders → DynamoDB
-│   ├── SendReminderHandler.java     # Scheduled → query → SNS → update
-│   ├── HandlerUtil.java             # APIGateway response builder
-│   └── request/
-│       └── ReminderRequest.java     # Inbound JSON record
-├── model/
-│   ├── Reminder.java           # Core domain record
-│   └── ReminderStatus.java     # CREATED | REMINDED | NOTIFIED
-├── persistence/
-│   └── ReminderPersistence.java  # DynamoDB read/write
-└── service/
-    └── SNSService.java           # SNS email formatting + publish
+tasktracker/
+├── src/main/java/com/tasktracker/
+│   ├── config/
+│   │   ├── AwsClients.java         # Static DynamoDB + SNS clients (container reuse)
+│   │   └── Environment.java        # Environment variable bindings
+│   ├── handler/
+│   │   ├── CreateReminderHandler.java   # POST /reminders → DynamoDB
+│   │   ├── SendReminderHandler.java     # Scheduled → query → SNS → update
+│   │   ├── HandlerUtil.java             # APIGateway response builder
+│   │   └── request/
+│   │       └── ReminderRequest.java     # Inbound JSON record
+│   ├── model/
+│   │   ├── Reminder.java           # Core domain record
+│   │   └── ReminderStatus.java     # CREATED | REMINDED | NOTIFIED
+│   ├── persistence/
+│   │   └── ReminderPersistence.java  # DynamoDB read/write
+│   └── service/
+│       └── SNSService.java           # SNS email formatting + publish
+└── terraform/
+    ├── main.tf           # Provider and locals
+    ├── variables.tf      # Input variables
+    ├── dynamodb.tf       # Table and GSI
+    ├── sns.tf            # Topic and email subscription
+    ├── iam.tf            # Lambda and scheduler roles
+    ├── lambda.tf         # Both Lambdas and CloudWatch log groups
+    ├── api_gateway.tf    # REST API, POST /reminders, prod stage
+    ├── eventbridge.tf    # Daily 7am scheduler
+    └── outputs.tf        # API endpoint, ARNs
 ```
 
 ---
 
 ## AWS Infrastructure
+
+All infrastructure is managed by Terraform. The table below is a reference — do not create these resources manually.
 
 | Resource | Name / Detail |
 |---|---|
@@ -85,10 +98,13 @@ src/main/java/com/tasktracker/
 | API Gateway | `tasktracker-api` — Regional, POST /reminders, Lambda proxy integration, stage: `prod` |
 | EventBridge Scheduler | `tasktracker-daily-reminder` — cron `0 7 * * ? *`, timezone: `Europe/London` |
 | SNS topic | `tasktracker-alerts` — email subscription |
-| IAM role | `tasktracker-lambda-role` — `AWSLambdaBasicExecutionRole`, `AmazonDynamoDBFullAccess_v2`, `AmazonSNSFullAccess` |
+| IAM roles | `tasktracker-lambda-role`, `tasktracker-scheduler-role` |
+| CloudWatch | Log groups for both Lambdas, 14-day retention |
 | Region | `eu-west-2` (London) |
 
 ### Environment Variables
+
+Managed by Terraform. Shown here for reference only.
 
 Both Lambdas:
 ```
@@ -105,19 +121,51 @@ SNS_TOPIC_ARN=arn:aws:sns:eu-west-2:<account-id>:tasktracker-alerts
 
 ## Build & Deploy
 
-**Prerequisites:** Java 25, Maven, AWS CLI configured
+**Prerequisites:** Java 21+, Maven, Terraform CLI, AWS CLI configured
 
-**Build the fat JAR:**
+### First-time setup
+
 ```bash
+# 1. Build the fat JAR
 mvn clean package
-```
-This produces `target/tasktracker-1.0-SNAPSHOT.jar` via `maven-shade-plugin`, bundling all dependencies for Lambda deployment.
 
-**Deploy a Lambda (example):**
+# 2. Create terraform/terraform.tfvars with your email
+echo 'sns_email = "you@example.com"' > terraform/terraform.tfvars
+
+# 3. Initialise Terraform (downloads the AWS provider — once only)
+cd terraform
+terraform init
+
+# 4. Preview what will be created
+terraform plan
+
+# 5. Create all infrastructure
+terraform apply
+```
+
+Terraform will output the live API endpoint when complete:
+
+```
+api_endpoint = "https://<api-id>.execute-api.eu-west-2.amazonaws.com/prod/reminders"
+```
+
+> After apply, AWS sends a subscription confirmation email to your SNS address. Click the link in that email or notifications will not be delivered.
+
+### Subsequent deploys
+
+After any code change, rebuild the JAR and apply. Terraform detects the new JAR via `source_code_hash` and redeploys only the Lambdas:
+
 ```bash
-aws lambda update-function-code \
-  --function-name tasktracker-create-reminder \
-  --zip-file fileb://target/tasktracker-1.0-SNAPSHOT.jar
+mvn clean package && cd terraform && terraform apply
+```
+
+### Teardown
+
+To destroy all infrastructure:
+
+```bash
+cd terraform
+terraform destroy
 ```
 
 ---
@@ -138,15 +186,18 @@ aws lambda update-function-code \
 
 **One EventBridge Scheduler, not two.** A single 7am trigger invokes `SendReminderHandler`, which handles both tomorrow's and today's reminders in sequence. Two schedulers would split logic that belongs together and double the infrastructure for no gain.
 
+**Infrastructure as code with Terraform.** All AWS resources are defined in `terraform/`. This makes the infrastructure reproducible, version-controlled, and deployable with a single command. Environment variables are injected by Terraform at apply time — no manual console configuration.
+
 **Email via SNS.** Email delivers the same value with zero friction. SMS is the natural next step for a production version.
 
 ---
 
 ## Tech Stack
 
-- Java 25
+- Java 21
 - AWS SDK v2 (DynamoDB, SNS)
 - AWS Lambda (Java runtime)
 - Jackson (JSON + `JavaTimeModule` for `LocalDate` / `LocalDateTime`)
 - JUnit Jupiter 5 (test scope)
 - Maven + `maven-shade-plugin` (fat JAR packaging)
+- Terraform (infrastructure provisioning)
